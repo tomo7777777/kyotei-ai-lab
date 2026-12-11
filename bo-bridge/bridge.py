@@ -252,7 +252,9 @@ class TheOption:
         """Match a signal to a live contract name from the contracts stream.
         Contract format (example): BTCJPY|FE|15M|HIGHLOW|LOW
         Never construct a name ourselves (per the official guide)."""
-        want_dur = f'{sig["expiry_min"]}M'
+        want_durs = [f'{sig["expiry_min"]}M']
+        if sig["expiry_min"] == 1:
+            want_durs.append("60S")
         # Crypto signals may say BTC/USD while contracts are BTCJPY.
         # Contracts exist under both BTCUSD and BTCJPY; try exact first.
         alias = {"BTCUSD": "BTCJPY", "ETHUSD": "ETHJPY"}
@@ -268,7 +270,7 @@ class TheOption:
             if len(parts) < 5:
                 continue
             symbol, duration, direction = parts[0], parts[2], parts[-1]
-            if symbol != want_symbol or duration != want_dur or direction != sig["direction"]:
+            if symbol != want_symbol or duration not in want_durs or direction != sig["direction"]:
                 continue
             if "HIGHLOW" not in parts:
                 continue
@@ -370,6 +372,30 @@ def ntfy_poll_loop(dedup, broker):
             log(f"ntfy poll error: {err}")
         time.sleep(5)
 
+UPDATE_URL = "https://raw.githubusercontent.com/tomo7777777/kyotei-ai-lab/main/bo-bridge/bridge.py"
+
+def update_loop():
+    """Fetch the newest bridge.py; if it changed and compiles, replace
+    this file and restart. Secrets live in .env, never in this file."""
+    import hashlib, os, sys
+    while True:
+        time.sleep(60)
+        try:
+            r = requests.get(UPDATE_URL, timeout=15)
+            if r.status_code != 200 or len(r.content) < 1000:
+                continue
+            here = os.path.abspath(__file__)
+            cur = open(here, "rb").read()
+            if hashlib.sha256(r.content).hexdigest() == hashlib.sha256(cur).hexdigest():
+                continue
+            compile(r.content.decode("utf-8"), "bridge.py", "exec")
+            with open(here, "wb") as f:
+                f.write(r.content)
+            log("self-update: new version downloaded; restarting")
+            os.execv(sys.executable, [sys.executable, here] + sys.argv[1:])
+        except Exception as e:
+            log(f"self-update check failed: {e}")
+
 # ---------------------------------------------------------------- main
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "listen"
@@ -410,6 +436,7 @@ def main():
     else:
         log("WARN: THEOPTION_API_KEY not set; running parse/dry-run only")
     threading.Thread(target=ntfy_poll_loop, args=(dedup, broker), daemon=True).start()
+    threading.Thread(target=update_loop, daemon=True).start()
     ntfy_loop(dedup, broker)
 
 if __name__ == "__main__":
